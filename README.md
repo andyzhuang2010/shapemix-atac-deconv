@@ -1,8 +1,10 @@
 # ShapeMix ATAC
 
-Reference-based deconvolution of ATAC counts using peak accessibility and fragment-length distributions. The model combines a negative-binomial likelihood for total peak counts, a conditional multinomial likelihood for fragment-length bins, and a Gamma prior on effective abundance. Fixed reference signatures are fitted with multi-restart MAP optimization in PyTorch.
+ShapeMix estimates the mix of cell types in spatial ATAC data. The question behind the project is whether fragment lengths help tell cell types apart when peak counts alone are similar.
 
-## Installation
+The model starts with reference cells whose types are known. It uses a negative binomial distribution for peak counts, a multinomial distribution for the split into fragment-length bins, and a Gamma prior for cell-type abundance. PyTorch finds a maximum a posteriori (MAP) estimate, trying a few starting points.
+
+## Running it
 
 Requires Python 3.10 or newer.
 
@@ -14,25 +16,27 @@ python examples/toy_fit.py
 pytest
 ```
 
-For library use without the test dependencies, run `pip install .`. AnnData support is available through `pip install ".[anndata]"`. CUDA execution requires a compatible PyTorch installation and GPU.
+Start with `examples/toy_fit.py`. It makes up two cell types with the same peak counts but different fragment lengths, then prints the estimated and expected proportions. It's a small check of the idea, not a real dataset.
 
-## Inputs and API
+If you only need the model, `pip install .` is enough. For AnnData input, use `pip install ".[anndata]"`. Running on CUDA also needs a compatible GPU and PyTorch installation.
 
-Import from `shapemix_atac`. The core accepts prepared count arrays; fragment alignment and peak calling are upstream steps.
+## Using your own data
 
-- `estimate_reference_signatures_from_array`: reference counts shaped **cells × peaks × bins**, cell labels, unique barcodes, and explicit ordered cell types and peak IDs. Estimates accessibility, bin probabilities, and cross-fitted dispersion.
-- `estimate_reference_signatures_from_layers`: the same estimation from an ordered sequence of sparse or dense cells × peaks matrices.
-- `estimate_reference_signatures`: AnnData convenience wrapper.
-- `fit_shapemix_map`: spatial counts shaped **spots × peaks × bins**, or ordered sparse bin layers, plus `signatures=reference_signatures`; alternatively provide `A` (types × peaks), `omega` (types × peaks × bins), and `phi_ref` directly. Supply `outer_split_seed` and `inner_mixture_seed` explicitly.
+Import the functions from `shapemix_atac`. Counts need to be prepared first; this code doesn't align fragments or call peaks.
 
-Reference and spatial peak/bin axes must match in order. Counts must be finite nonnegative integers. Default fragment bins are <100 bp, 100–249 bp, and ≥250 bp, named short, mono, and long. Supply matching custom axes when using different bins.
+- `estimate_reference_signatures_from_array` takes **cells × peaks × bins** counts, cell labels, unique barcodes, and ordered cell types and peak IDs. It estimates accessibility, bin probabilities, and dispersion using two folds of reference cells.
+- `estimate_reference_signatures_from_layers` does the same thing with one **cells × peaks** matrix per bin. These can be sparse or dense, but their order matters.
+- `estimate_reference_signatures` reads the reference from AnnData instead.
+- `fit_shapemix_map` takes **spots × peaks × bins** counts (or ordered sparse bin layers) and `signatures=reference_signatures`. You can also pass `A` (types × peaks), `omega` (types × peaks × bins), and `phi_ref` directly. Set both `outer_split_seed` and `inner_mixture_seed` when calling it.
 
-The returned `MAPFitResult` includes spot × cell-type `proportions`, effective `abundance`, and optimization diagnostics. Effective abundance absorbs exposure and should not be interpreted as calibrated cell counts. Inspect convergence diagnostics before interpreting results.
+Keep peaks and bins in the same order in the reference and spatial data. Counts must be finite, nonnegative whole numbers. The default bins are <100 bp, 100–249 bp, and ≥250 bp, called short, mono, and long. If you use different bins, pass the matching names and layer order too.
 
-`ShapeMixConfig()` provides the model-version-1 defaults. Set `use_shape=False` for the count-only ablation, or `device="cuda:0"` for CUDA. Optimizer overrides are supported; `validate_protocol_v1()` checks whether settings match the frozen default protocol. The toy example uses shortened optimization for demonstration.
+The result has `proportions` and `abundance` arrays, with spots as rows and cell types as columns. Abundance also includes differences in exposure, so don't read it as a literal number of cells. Check the optimization diagnostics to see how the fit converged.
+
+`ShapeMixConfig()` contains the original experiment settings. Use `use_shape=False` to try counts alone, or `device="cuda:0"` to use CUDA. You can change optimizer settings; `validate_protocol_v1()` checks them against the original defaults. The toy example uses a shorter run.
 
 ## About this code
 
-This repository contains the model code and numerical tests from the ShapeMix work in deconvATAC. It runs on its own; you do not need to install deconvATAC. Data preparation and the full benchmark pipeline are not included.
+The model code and tests came from the ShapeMix work in deconvATAC. This copy runs on its own, so you don't need deconvATAC installed. Data preparation and the full benchmark scripts aren't included here.
 
-The implementation is still research code. The default settings match the original experiments, but a new dataset may need different optimizer settings. There is no license file yet.
+This is still research code. A new dataset may need different optimizer settings. There isn't a license file yet.

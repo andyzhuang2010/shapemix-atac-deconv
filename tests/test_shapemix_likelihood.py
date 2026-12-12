@@ -116,6 +116,7 @@ def test_gamma_shape_rate_prior_matches_torch():
 
 
 def test_poisson_factorization_equals_independent_bins():
+    # Two ways of writing the same likelihood should give the same answer.
     shape_counts = torch.tensor(
         [[[1.0, 0.0, 2.0], [0.0, 3.0, 0.0]], [[0.0, 0.0, 0.0], [2.0, 1.0, 1.0]]],
         dtype=torch.float32,
@@ -192,6 +193,7 @@ def test_identical_omega_has_no_abundance_information():
 
 
 def test_one_bin_conditional_is_exact_zero():
+    # With one bin there's no choice about where the counts go.
     raw_z = torch.tensor([[0.1, -0.4], [0.7, 0.3]], dtype=torch.float32)
     accessibility = torch.tensor([[1.0, 0.4], [0.7, 1.2]], dtype=torch.float32)
     observed = torch.tensor([[[2.0], [0.0]], [[1.0], [3.0]]], dtype=torch.float32)

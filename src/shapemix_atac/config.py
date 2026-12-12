@@ -40,11 +40,11 @@ def _nonnegative_integer(value: Any, name: str) -> int:
 
 @dataclass(frozen=True)
 class ShapeMixConfig:
-    """Model settings, with checks for unsupported combinations.
+    """Settings for the model and for fitting it.
 
-    The likelihood and prior are fixed for now. Optimizer settings can be
-    changed for smaller examples or convergence checks. Use
-    validate_protocol_v1() to check against the original experiment settings.
+    The likelihood and prior are fixed for now. The optimizer settings can
+    change, e.g. for a quicker toy run. validate_protocol_v1() checks whether
+    they still match the original experiments.
     """
 
     use_shape: bool = True
@@ -153,7 +153,7 @@ class ShapeMixConfig:
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "ShapeMixConfig":
-        """Parse direct parameters or a strict ``method/params`` configuration."""
+        """Read a parameter dict, or one with parameters under method/params."""
         if not isinstance(value, Mapping):
             raise TypeError("ShapeMix configuration must be a mapping.")
         if any(not isinstance(key, str) for key in value):
@@ -183,12 +183,12 @@ class ShapeMixConfig:
         return cls(**dict(params))
 
     def to_dict(self) -> dict[str, Any]:
-        """Return parameters in stable dataclass field order."""
+        """Put the settings in a dict, in the order listed above."""
         return {field.name: getattr(self, field.name) for field in fields(self)}
 
     @property
     def content_sha256(self) -> str:
-        """Hash the complete normalized configuration using canonical JSON."""
+        """Hash the settings, sorting JSON keys so dict order doesn't matter."""
         encoded = json.dumps(
             self.to_dict(), sort_keys=True, separators=(",", ":"), allow_nan=False
         ).encode("utf-8")
@@ -196,7 +196,7 @@ class ShapeMixConfig:
 
     @property
     def is_protocol_v1(self) -> bool:
-        """Return whether all settings equal the frozen primary configuration."""
+        """Check the defaults, allowing a different shape switch or device/cache."""
         defaults = type(self)()
         return all(
             field.name in {"use_shape", "device", "cuda_count_cache"}
@@ -205,7 +205,7 @@ class ShapeMixConfig:
         )
 
     def validate_protocol_v1(self) -> None:
-        """Fail if an accepted optimizer override makes this a sensitivity run."""
+        """Raise an error if optimizer settings differ from the original run."""
         defaults = type(self)()
         changed = {
             field.name: (getattr(defaults, field.name), getattr(self, field.name))
@@ -225,7 +225,7 @@ def validate_nested_ablation_configs(
     shape_aware: ShapeMixConfig,
     count_only: ShapeMixConfig,
 ) -> None:
-    """Require two configs to differ only in the frozen ``use_shape`` switch."""
+    """Check that the two runs differ only in use_shape, for a fair comparison."""
     if not isinstance(shape_aware, ShapeMixConfig) or not isinstance(
         count_only, ShapeMixConfig
     ):

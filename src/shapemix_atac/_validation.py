@@ -1,12 +1,12 @@
-"""Stable feature-axis hashing."""
+"""Hash peak names so their order can be checked later."""
 import hashlib
 from typing import Iterable
 
 def ordered_feature_sha256(feature_names: Iterable[str]) -> str:
-    """Hash an ordered feature axis using UTF-8 names with 8-byte length prefixes.
+    """Hash the names in order, with each UTF-8 name's length stored first.
 
-    Length prefixes make boundaries unambiguous: axes ``["ab", "c"]`` and
-    ``["a", "bc"]`` cannot produce the same byte stream before hashing.
+    The length takes 8 bytes. Without it, ["ab", "c"] and ["a", "bc"]
+    would both turn into "abc" before hashing.
     """
     digest = hashlib.sha256()
     for feature_name in feature_names:

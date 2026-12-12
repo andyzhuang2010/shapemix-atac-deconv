@@ -118,10 +118,9 @@ def test_cuda_map_matches_cpu_and_repeats_deterministically() -> None:
         **common,
     )
 
-    # CPU and CUDA can select adjacent checkpoints on the same flat,
-    # deterministic convergence path because their transcendental kernels
-    # round differently. Keep the toy-map numerical bound narrow while also
-    # requiring the restart and convergence length to agree exactly.
+    # CPU and GPU round some math differently. Near a flat optimum they can
+    # pick neighboring steps, so allow a small difference in proportions.
+    # The number of steps should still match, and GPU repeats should agree.
     np.testing.assert_allclose(cuda.proportions, cpu.proportions, rtol=0.0, atol=2.0e-5)
     assert cuda.restart_diagnostics[0].steps == cpu.restart_diagnostics[0].steps
     np.testing.assert_allclose(repeat.proportions, cuda.proportions, rtol=0.0, atol=1.0e-7)

@@ -49,6 +49,7 @@ def _test_config(use_shape: bool, *, restarts: int = 3) -> ShapeMixConfig:
 
 
 def _shape_identifiable_toy():
+    # Counts alone can't distinguish these types; only omega is different.
     accessibility = np.full((2, 6), 10.0)
     omega = np.empty((2, 6, 3), dtype=float)
     omega[0, :, :] = (0.8, 0.1, 0.1)
@@ -186,8 +187,8 @@ def test_count_identifiable_toy_is_recovered_by_both_nested_arms() -> None:
         )
     for result in results:
         assert np.mean(np.abs(result.proportions - truth)) < 0.01
-    # Shared omega makes the conditional term a data-only constant, so both
-    # arms must follow exactly the same optimizer path.
+    # same omega for both types = no extra information from shape
+    # Both fits should take exactly the same steps here.
     np.testing.assert_array_equal(results[0].proportions, results[1].proportions)
     np.testing.assert_array_equal(results[0].abundance, results[1].abundance)
     assert results[0].selected_restart == results[1].selected_restart

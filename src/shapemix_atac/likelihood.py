@@ -1,10 +1,8 @@
-"""Stable likelihood and prior primitives for ShapeMix model version 1.
+"""Likelihood terms and the abundance prior for ShapeMix.
 
-All public objective values are *log* objectives to maximize.  The pure
-``likelihood_components`` function operates on one spot/peak chunk and is the
-primitive intended for memory-bounded gradient accumulation in the MAP
-optimizer.  The convenience wrappers aggregate small problems without ever
-constructing a dense expected tensor larger than the requested chunk.
+These functions return log objectives, so bigger is better. The optimizer
+minimizes their negative. likelihood_components handles one chunk of spots
+and peaks; the other helpers put the pieces together for smaller examples.
 """
 
 from __future__ import annotations
@@ -27,11 +25,10 @@ TotalLikelihood = Literal["negative_binomial", "poisson"]
 
 @dataclass(frozen=True)
 class ObjectiveComponents:
-    """Scalar terms in the ShapeMix log objective.
+    """The three parts of the log objective, kept separate for checking.
 
-    ``shape_log_likelihood`` is an exact scalar zero when shape is disabled.
-    ``abundance_log_prior`` is an exact scalar zero for a chunk-level
-    likelihood result; full-objective helpers add the prior once.
+    The shape term is exactly zero when shape is off. A single likelihood
+    chunk also has a zero prior; the full objective adds the prior once.
     """
 
     count_log_likelihood: Tensor
@@ -40,7 +37,7 @@ class ObjectiveComponents:
 
     @property
     def total_log_objective(self) -> Tensor:
-        """Return the complete scalar log objective to maximize."""
+        """Add the count term, shape term, and prior."""
         return (
             self.count_log_likelihood
             + self.shape_log_likelihood
@@ -48,7 +45,7 @@ class ObjectiveComponents:
         )
 
     def detached_values(self) -> dict[str, float]:
-        """Return JSON-safe scalar values detached from autograd."""
+        """Convert to plain numbers for saving, without the gradient graph."""
         values = {
             "count_log_likelihood": self.count_log_likelihood,
             "shape_log_likelihood": self.shape_log_likelihood,
@@ -89,7 +86,7 @@ def _check_same_device_dtype(left: Tensor, right: Tensor, left_name: str, right_
 
 
 def _validate_finite_nonnegative(value: Tensor, name: str) -> None:
-    """Validate public probability-function inputs outside hot optimizer paths."""
+    """Check for bad counts or rates; fitting skips this repeated check."""
     if not bool(torch.isfinite(value).all().item()):
         raise ValueError(f"{name} must contain only finite values.")
     if bool((value < 0).any().item()):
@@ -105,14 +102,14 @@ def _validate_counts(value: Tensor, name: str) -> None:
 
 
 def positive_abundance(raw_z: Tensor, eps: float = DEFAULT_EPS) -> Tensor:
-    """Transform unconstrained spot abundances to strictly positive values."""
+    """Use softplus to keep abundances positive, even if raw_z is negative."""
     _require_floating_matrix(raw_z, "raw_z")
     eps = _validate_eps(eps)
     return F.softplus(raw_z) + eps
 
 
 def expected_total_rate(z: Tensor, accessibility: Tensor) -> Tensor:
-    """Return ``mu[s,p] = sum_c z[s,c] * A[c,p]`` for one chunk."""
+    """Expected peak counts: mu[s,p] = sum_c z[s,c] * A[c,p]."""
     _require_floating_matrix(z, "z")
     _require_floating_matrix(accessibility, "accessibility")
     _check_same_device_dtype(z, accessibility, "z", "accessibility")
@@ -125,10 +122,10 @@ def expected_total_rate(z: Tensor, accessibility: Tensor) -> Tensor:
 
 
 def expected_bin_rates(z: Tensor, accessibility: Tensor, omega: Tensor) -> Tensor:
-    """Return ``v[s,p,b]`` for one spot/peak chunk.
+    """Expected counts in each fragment-length bin for this chunk.
 
-    Only the returned chunk has shape ``S_chunk x P_chunk x B``.  Callers must
-    pass normalized ``omega[c,p,:]`` from the reference signatures.
+    The result is spots x peaks x bins. omega[c,p,:] needs to sum to one
+    for each cell type and peak before calling this.
     """
     _require_floating_matrix(z, "z")
     _require_floating_matrix(accessibility, "accessibility")
@@ -162,15 +159,13 @@ def negative_binomial_log_prob(
     *,
     validate_args: bool = True,
 ) -> Tensor:
-    """Return elementwise NB log probabilities in mean/inverse-dispersion form.
+    """Negative binomial log probabilities, one per count.
 
-    The parameterization has ``E[X] = mean`` and
-    ``Var[X] = mean + mean**2 / inverse_dispersion``.  The calculation uses
-    ``log1p(mean / inverse_dispersion)`` and evaluates the gamma-ratio portion
-    in float64 when inputs are float32.  This avoids the severe cancellation
-    that otherwise occurs at the protocol's near-Poisson dispersion floor;
-    the returned tensor retains ``mean.dtype`` and gradients flow back to the
-    original float32 parameters.
+    E[X] = mean and Var[X] = mean + mean**2 / inverse_dispersion.
+    With large inverse dispersion this gets close to a Poisson. Subtracting
+    the log-gamma terms then loses precision in float32, so the calculation
+    uses float64 and log1p(mean / inverse_dispersion). The result goes back
+    to mean.dtype, and gradients still reach the original parameters.
     """
     eps = _validate_eps(eps)
     if not isinstance(counts, Tensor) or not isinstance(mean, Tensor):
@@ -233,7 +228,7 @@ def poisson_log_prob(
     *,
     validate_args: bool = True,
 ) -> Tensor:
-    """Return elementwise Poisson log probabilities with exact zero handling."""
+    """Poisson log probabilities, including the case where the rate is zero."""
     eps = _validate_eps(eps)
     if not isinstance(counts, Tensor) or not isinstance(rate, Tensor):
         raise TypeError("counts and rate must be torch.Tensor instances.")
@@ -263,11 +258,11 @@ def conditional_multinomial_log_prob(
     *,
     validate_args: bool = True,
 ) -> Tensor:
-    """Return direct conditional-multinomial log probabilities per row.
+    """Log probability of the bin counts, given their total in each row.
 
-    The final axis is the bin axis.  Probabilities are normalized with
-    log-sum-exp.  Observed zero bins contribute an exact zero, and a row whose
-    observed total is zero is explicitly replaced by an exact zero.
+    Bins are on the last axis. Use log-sum-exp to normalize the rates.
+    A bin with no observed counts contributes zero to the log-probability
+    sum. A whole row with no counts has log probability zero too.
     """
     eps = _validate_eps(eps)
     if not isinstance(shape_counts, Tensor) or not isinstance(bin_rates, Tensor):
@@ -288,8 +283,8 @@ def conditional_multinomial_log_prob(
 
     counts = shape_counts.to(device=bin_rates.device, dtype=bin_rates.dtype)
     positive_rates = bin_rates > 0
-    # Taking log(1), followed by a constant -inf replacement, gives exact
-    # support semantics at zero without a 0/0 gradient in LogBackward.
+    # Avoid log(0) in the gradient calculation. Put -inf back afterwards
+    # so an observed count with zero predicted rate is still impossible.
     safe_rates = torch.where(positive_rates, bin_rates, torch.ones_like(bin_rates))
     log_weights = torch.where(
         positive_rates,
@@ -321,7 +316,7 @@ def gamma_log_prior(
     rate: float = DEFAULT_PRIOR_RATE,
     eps: float = DEFAULT_EPS,
 ) -> Tensor:
-    """Return the summed normalized Gamma(shape, rate) abundance log prior."""
+    """Add up the Gamma(shape, rate) log prior, including its normalizing term."""
     eps = _validate_eps(eps)
     if not isinstance(z, Tensor) or not torch.is_floating_point(z):
         raise TypeError("z must be a floating-point torch.Tensor.")
@@ -365,29 +360,19 @@ def likelihood_components(
     total_likelihood: TotalLikelihood = "negative_binomial",
     eps: float = DEFAULT_EPS,
 ) -> ObjectiveComponents:
-    """Evaluate one spot/peak chunk without adding the abundance prior.
+    """Calculate the likelihood for one chunk of spots and peaks.
 
-    Parameters
-    ----------
-    z
-        Positive abundance with shape ``S_chunk x C``.
-    total_counts
-        Observed collapsed counts with shape ``S_chunk x P_chunk``.
-    accessibility
-        Fixed total signature with shape ``C x P_chunk``.
-    phi_ref
-        Scalar reference inverse-dispersion.  It is ignored only by the
-        Poisson golden-test likelihood.
-    shape_counts, omega
-        Required only when ``use_shape`` is true, with shapes
-        ``S_chunk x P_chunk x B`` and ``C x P_chunk x B``.
+    For this chunk, S = spots, P = peaks, C = cell types, B = bins:
+      z: positive abundance, S x C
+      total_counts: counts summed over bins, S x P
+      accessibility: fixed reference rates, C x P
+      phi_ref: one reference inverse-dispersion value (unused for Poisson)
+      shape_counts: S x P x B, and omega: C x P x B, if use_shape is True
 
-    Notes
-    -----
-    The returned prior is zero so this function may be called once per peak
-    chunk without multiplying the prior.  For streaming gradient accumulation,
-    backpropagate each returned likelihood term, then backpropagate
-    ``gamma_log_prior(z)`` exactly once before the optimizer step.
+    The prior is left at zero here. When fitting in chunks, backpropagate
+    each chunk's likelihood and add gamma_log_prior(z) once per spot batch,
+    before the optimizer step. Otherwise the prior gets counted again for
+    every peak chunk.
     """
     eps = _validate_eps(eps)
     if not isinstance(use_shape, bool):
@@ -425,13 +410,10 @@ def likelihood_components(
     if use_shape:
         if shape_counts is None or omega is None:
             raise ValueError("shape_counts and omega are required when use_shape=True.")
-        # If every cell type has the exact same bin probabilities, the
-        # conditional likelihood is mathematically independent of abundance.
-        # Evaluate that case from the shared probabilities themselves.  A
-        # zero-valued connection to ``z`` preserves autograd compatibility
-        # while guaranteeing an exact zero gradient; routing this case through
-        # expected_bin_rates would leave cancellation roundoff that adaptive
-        # optimizers can amplify into a different fit.
+        # If all types have the same omega, shape tells us nothing about z.
+        # Use omega directly: tiny rounding errors from mixing the rates can
+        # otherwise change Adam's path. The zero * z keeps backward() working
+        # with an exactly zero gradient.
         shared_omega = omega[0:1, :, :].expand_as(omega)
         if torch.equal(omega, shared_omega):
             zero_z_connection = z[:, :1].unsqueeze(-1) * 0.0
@@ -479,7 +461,7 @@ def objective_components_from_abundance(
     prior_rate: float = DEFAULT_PRIOR_RATE,
     eps: float = DEFAULT_EPS,
 ) -> ObjectiveComponents:
-    """Evaluate the complete objective from already-positive abundance."""
+    """Calculate likelihood plus prior when z is already positive."""
     total_counts, shape_counts = _observed_count_parts(observed_counts)
     likelihood = likelihood_components(
         z,
@@ -515,7 +497,7 @@ def objective_components_from_raw(
     prior_rate: float = DEFAULT_PRIOR_RATE,
     eps: float = DEFAULT_EPS,
 ) -> ObjectiveComponents:
-    """Transform ``raw_z`` and evaluate the complete objective."""
+    """Make raw_z positive, then calculate likelihood plus prior."""
     return objective_components_from_abundance(
         positive_abundance(raw_z, eps=eps),
         accessibility,
@@ -555,13 +537,12 @@ def chunked_objective_components_from_abundance(
     prior_rate: float = DEFAULT_PRIOR_RATE,
     eps: float = DEFAULT_EPS,
 ) -> ObjectiveComponents:
-    """Aggregate objective components over bounded spot and peak chunks.
+    """Add up the objective over smaller spot and peak chunks.
 
-    This convenience function is useful for evaluation and parity tests.  Its
-    scalar result retains the autograd graph for all chunks.  Optimizers that
-    need strict peak-bounded backward memory should call
-    :func:`likelihood_components` on each chunk and backpropagate each scalar
-    before adding the prior once.
+    Handy for comparing with the full calculation in tests. This still keeps
+    the gradient graphs for all chunks. To save memory during fitting, call
+    likelihood_components and backward() on each chunk separately, with
+    the prior added just once for each spot batch.
     """
     _require_floating_matrix(z, "z")
     _require_floating_matrix(accessibility, "accessibility")
@@ -651,7 +632,7 @@ def chunked_objective_components_from_raw(
     prior_rate: float = DEFAULT_PRIOR_RATE,
     eps: float = DEFAULT_EPS,
 ) -> ObjectiveComponents:
-    """Transform ``raw_z`` and aggregate the chunked complete objective."""
+    """Make raw_z positive and add up the objective in chunks."""
     return chunked_objective_components_from_abundance(
         positive_abundance(raw_z, eps=eps),
         accessibility,
@@ -673,7 +654,7 @@ def factorized_poisson_log_likelihood(
     bin_rates: Tensor,
     eps: float = DEFAULT_EPS,
 ) -> Tensor:
-    """Return Poisson-total plus conditional-multinomial log likelihood."""
+    """Poisson log likelihood for totals plus multinomial for the bin split."""
     if shape_counts.shape != bin_rates.shape:
         raise ValueError("shape_counts and bin_rates must have identical shapes.")
     total_counts = shape_counts.sum(dim=-1)
@@ -688,7 +669,7 @@ def independent_poisson_bin_log_likelihood(
     bin_rates: Tensor,
     eps: float = DEFAULT_EPS,
 ) -> Tensor:
-    """Compute independent-bin Poisson likelihoods for comparison in tests."""
+    """Treat bins as independent Poissons to check the other formula in tests."""
     if shape_counts.shape != bin_rates.shape:
         raise ValueError("shape_counts and bin_rates must have identical shapes.")
     return poisson_log_prob(shape_counts, bin_rates, eps=eps).sum()

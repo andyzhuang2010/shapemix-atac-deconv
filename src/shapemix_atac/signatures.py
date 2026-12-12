@@ -185,11 +185,12 @@ def assign_dispersion_folds(
     cell_types: Sequence[str],
     outer_split_seed: int,
 ) -> DispersionFoldAssignment:
-    """Split each cell type into two balanced, reproducible folds.
+    """Split each type into two groups, as evenly as possible.
 
-    Barcodes are sorted before each type's permutation.  A single PCG64 stream
-    is initialized from ``[20260822, outer_split_seed, 17]`` and consumed in
-    declared cell-type order.  Permuted positions alternate between folds.
+    Sort barcodes before shuffling so input row order doesn't change the
+    split. Use one PCG64 generator seeded with [20260822, outer_split_seed, 17],
+    going through cell types in the supplied order. After shuffling, alternate
+    cells between folds 0 and 1.
     """
     label_values, barcode_values, ordered_types = _validate_labels_and_barcodes(
         labels, barcodes, cell_types
@@ -251,7 +252,7 @@ class DispersionDiagnostics:
     crossfit_mean_max: float
 
     def to_dict(self) -> dict[str, Any]:
-        """Return JSON/YAML-safe scalar diagnostics."""
+        """Put the dispersion checks in a dict for saving."""
         return {
             "fold_seed": list(self.fold_seed),
             "bit_generator": self.bit_generator,
@@ -283,7 +284,7 @@ def estimate_crossfit_dispersion(
     rate_pseudocount: float = 0.5,
     alpha_floor: float = 1.0e-8,
 ) -> DispersionDiagnostics:
-    """Estimate the global inverse-dispersion with opposite-fold-only means."""
+    """Estimate one inverse-dispersion using means from the other fold."""
     label_values, barcode_values, ordered_types = _validate_labels_and_barcodes(
         labels, barcodes, cell_types
     )
@@ -313,8 +314,8 @@ def estimate_crossfit_dispersion(
         if opposite_rows.size == 0 or target_rows_all.size == 0:
             raise ValueError("Both global dispersion folds must contain reference cells.")
 
-        # Both the pooled target g and the type mean exclude every target-fold
-        # cell.  This is the key no-self-information cross-fit invariant.
+        # Keep the folds seperate: both g and the type mean use only the
+        # other fold, so a cell doesn't help predict its own counts.
         pooled_opposite = _sum_rows(collapsed, opposite_rows)
         g_opposite = pooled_opposite / float(opposite_rows.size)
         for cell_type in ordered_types:
@@ -402,11 +403,11 @@ class SignatureDiagnostics:
 
     @property
     def config_sha256(self) -> str:
-        """Backward-friendly alias for the signature-relevant parameter hash."""
+        """Keep the old name for the signature parameter hash."""
         return self.signature_parameter_sha256
 
     def to_dict(self) -> dict[str, Any]:
-        """Return JSON/YAML-safe signature diagnostics."""
+        """Put the signature checks in a dict for saving."""
         return {
             "n_cells": self.n_cells,
             "n_cell_types": self.n_cell_types,
@@ -426,7 +427,7 @@ class SignatureDiagnostics:
 
 
 def signature_parameter_sha256(config: ShapeMixConfig) -> str:
-    """Hash only settings that mathematically determine fixed signatures."""
+    """Hash the settings that affect signatures, leaving optimizer settings out."""
     relevant = {
         "signature_rate_pseudocount": config.signature_rate_pseudocount,
         "signature_shape_concentration": config.signature_shape_concentration,
@@ -520,7 +521,7 @@ class ReferenceSignatures:
 
     @property
     def phi_ref(self) -> float:
-        """Return the fixed per-reference-cell inverse-dispersion."""
+        """Inverse-dispersion per reference cell, held fixed during fitting."""
         return self.dispersion.phi_ref
 
     def to_metadata(self) -> dict[str, Any]:
@@ -550,10 +551,12 @@ def estimate_reference_signatures_from_layers(
     layer_names: Optional[Sequence[str]] = None,
     bin_names: Optional[Sequence[str]] = None,
 ) -> ReferenceSignatures:
-    """Estimate ``A``, hierarchical ``omega``, and cross-fitted ``phi_ref``.
+    """Estimate accessibility A, bin probabilities omega, and dispersion phi_ref.
 
-    This array-level entry point accepts dense or sparse cell-by-peak layers and
-    is the reusable numerical core beneath the AnnData wrapper.
+    Give one cells x peaks matrix per bin, sparse or dense. Peak bin
+    probabilities are smoothed toward the global ones, then each type's
+    probabilities toward its peak's. phi_ref uses two reference folds.
+    The AnnData function calls this one too.
     """
     resolved_config = ShapeMixConfig() if config is None else config
     if not isinstance(resolved_config, ShapeMixConfig):
@@ -758,7 +761,7 @@ def estimate_reference_signatures_from_array(
 
 
 def _fragment_shape_axes(reference: Any) -> Optional[tuple[tuple[str, ...], tuple[str, ...]]]:
-    """Read ordered bin/layer axes from list or H5AD-safe numeric-key metadata."""
+    """Read bin and layer order from a list or a dict saved in H5AD."""
     metadata = getattr(reference, "uns", {}).get("fragment_shape")
     if not isinstance(metadata, Mapping) or "bins" not in metadata:
         return None
@@ -818,7 +821,7 @@ def estimate_reference_signatures(
     layer_names: Optional[Sequence[str]] = None,
     bin_names: Optional[Sequence[str]] = None,
 ) -> ReferenceSignatures:
-    """AnnData wrapper for fixed signature and dispersion estimation."""
+    """Get reference signatures and dispersion from an AnnData object."""
     if not isinstance(cell_type_key, str) or not cell_type_key:
         raise TypeError("cell_type_key must be a non-empty string.")
     if not hasattr(reference, "obs") or not hasattr(reference, "layers"):

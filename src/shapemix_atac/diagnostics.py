@@ -11,7 +11,7 @@ from torch import Tensor
 
 
 def _json_float(value: Optional[float]) -> Optional[float]:
-    """Return a finite built-in float or ``None`` for a non-finite value."""
+    """Use None for NaN/inf, since those don't work in standard JSON."""
     if value is None:
         return None
     normalized = float(value)
@@ -20,7 +20,7 @@ def _json_float(value: Optional[float]) -> Optional[float]:
 
 @dataclass(frozen=True)
 class OptimizationStepRecord:
-    """Loss terms after one optimizer step."""
+    """Log objective terms after one optimizer step."""
 
     step: int
     count_log_likelihood: Optional[float]
@@ -29,7 +29,7 @@ class OptimizationStepRecord:
     total_log_objective: Optional[float]
 
     def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-safe training-history row."""
+        """Make one history row that can be saved as JSON."""
         return {
             "step": int(self.step),
             "count_log_likelihood": _json_float(self.count_log_likelihood),
@@ -59,7 +59,7 @@ class RestartRecord:
     final_gradient_norm: Optional[float] = None
 
     def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-safe mapping without tensors or non-finite numbers."""
+        """Put the restart results in a dict, replacing NaN/inf with None."""
         return {
             "restart_index": int(self.restart_index),
             "seed_tuple": [int(value) for value in self.seed_tuple],
@@ -115,7 +115,7 @@ class FitRecord:
 
     @property
     def selected_restart_record(self) -> Optional[RestartRecord]:
-        """Return the selected restart, or ``None`` for a failed fit."""
+        """Find the chosen restart, or return None if the fit failed."""
         if self.selected_restart is None:
             return None
         matches = [
@@ -130,7 +130,7 @@ class FitRecord:
         return matches[0]
 
     def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-safe mapping suitable for ``diagnostics.json``."""
+        """Collect the fit details in a dict for diagnostics.json."""
         return {
             "use_shape": bool(self.use_shape),
             "success": bool(self.success),
@@ -181,7 +181,7 @@ class FitRecord:
         }
 
 
-# A descriptive alias for callers that prefer the diagnostics-oriented name.
+# both names refer to the same record
 FitDiagnostics = FitRecord
 
 
@@ -205,34 +205,34 @@ class ReconstructionSummary:
 
     @property
     def mean_absolute_error(self) -> float:
-        """Return mean absolute total-count reconstruction error."""
+        """Average absolute error in total peak counts."""
         if self.count_entries == 0:
             return 0.0
         return self.absolute_error_sum / self.count_entries
 
     @property
     def root_mean_squared_error(self) -> float:
-        """Return root mean squared total-count reconstruction error."""
+        """RMSE for total peak counts."""
         if self.count_entries == 0:
             return 0.0
         return math.sqrt(self.squared_error_sum / self.count_entries)
 
     @property
     def observed_nonzero_fraction(self) -> float:
-        """Return the fraction of observed spot/peak entries with nonzero counts."""
+        """Fraction of spot/peak entries where at least one count was observed."""
         if self.count_entries == 0:
             return 0.0
         return self.observed_nonzero_entries / self.count_entries
 
     @property
     def expected_positive_fraction(self) -> float:
-        """Return the fraction of fitted spot/peak rates above zero."""
+        """Fraction of spot/peak entries with a positive fitted rate."""
         if self.count_entries == 0:
             return 0.0
         return self.expected_positive_entries / self.count_entries
 
     def to_dict(self) -> dict[str, Any]:
-        """Return only finite built-ins and lists for strict JSON writers."""
+        """Put count and bin summaries in a dict with plain numbers and lists."""
         count = {
             "entries": int(self.count_entries),
             "observed_nonzero_entries": int(self.observed_nonzero_entries),
@@ -264,11 +264,11 @@ class ReconstructionSummary:
 
 
 class ReconstructionAccumulator:
-    """Accumulate reconstruction diagnostics without retaining dense chunks.
+    """Keep running error totals without saving all the predicted counts.
 
-    Call :meth:`update` once per non-overlapping spot/peak chunk.  Optional bin
-    tensors are immediately reduced over every axis except the final bin axis,
-    so memory usage remains ``O(B)`` after each call.
+    Call update once per chunk; chunks shouldn't overlap. If bin counts are
+    included, only their summaries are kept, one number per bin for each
+    measure. Memory use after each update is O(number of bins).
     """
 
     def __init__(self, n_bins: Optional[int] = None) -> None:
@@ -357,7 +357,7 @@ class ReconstructionAccumulator:
             absolute_sums = shape_residual.abs().sum(dim=reduction_axes).tolist()
             squared_sums = shape_residual.square().sum(dim=reduction_axes).tolist()
 
-        # Mutate the accumulator only after the complete chunk is validated.
+        # check everything first so a bad chunk doesn't leave half-added totals
         self._count_entries += observed.numel()
         self._observed_nonzero_entries += int((observed > 0).sum().item())
         self._expected_positive_entries += int((expected > 0).sum().item())

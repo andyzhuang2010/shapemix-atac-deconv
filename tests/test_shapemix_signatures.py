@@ -36,7 +36,7 @@ def toy_shape_counts():
     values[1, 0] = [0, 2, 0]
     values[2, 0] = [0, 0, 1]
     values[3, 0] = [1, 0, 0]
-    # Cell type A has a genuine zero-count type/peak combination at peak_1.
+    # Leave peak_1 empty for type A to check what smoothing does with zeros.
     values[4, 0] = [0, 1, 0]
     values[4, 1] = [0, 3, 0]
     values[5, 1] = [0, 0, 2]
@@ -166,7 +166,7 @@ def test_full_reference_A_and_hierarchical_omega_match_frozen_formulas():
     assert np.all(result.u_peak > 0)
     assert np.all(result.omega > 0)
     assert np.allclose(result.omega.sum(axis=2), 1.0, rtol=0, atol=1.0e-15)
-    # The zero-count A/peak_1 combination is finite and shrunk twice.
+    # A had no counts at peak_1, but smoothing should still give positive bins.
     assert type_total[0, 1] == 0
     assert np.all(result.omega[0, 1] > 0)
 
@@ -233,8 +233,8 @@ def test_crossfit_dispersion_matches_direct_per_cell_opposite_fold_formula():
     )
     assert diagnostics.alpha_ref == max(diagnostics.alpha_ref_raw, 1.0e-8)
     assert diagnostics.phi_ref == pytest.approx(1.0 / diagnostics.alpha_ref)
-    # A pooled target computed from all cells would leak target-fold counts and
-    # gives a measurably different scalar on this toy case.
+    # Using all cells for g would let the held-out fold leak into the estimate.
+    # This toy needs to catch that mistake.
     assert abs(numerator - leaky_numerator) > 1.0e-3
 
 
@@ -343,7 +343,7 @@ def _toy_anndata(values=None):
     )
     for name, matrix in layers.items():
         reference.layers[name] = matrix
-    # Deliberately insert numeric keys out of order, as H5AD groups may return.
+    # Put keys out of order on purpose. H5AD can give them back this way.
     reference.uns["fragment_shape"] = {
         "bins": {
             "2": {"name": "long", "order": 2, "layer": DEFAULT_LAYER_NAMES[2]},

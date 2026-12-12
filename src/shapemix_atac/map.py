@@ -57,7 +57,10 @@ class _ObjectiveValues:
 
 @dataclass(frozen=True)
 class MAPFitResult:
-    """Absolute effective abundance, proportions, and restart diagnostics."""
+    """Fitted abundances and proportions, plus notes on each restart.
+
+    Abundance includes exposure, so it isn't a measured cell count.
+    """
 
     abundance: np.ndarray
     proportions: np.ndarray
@@ -81,7 +84,7 @@ class MAPFitResult:
 
     @property
     def total_log_objective(self) -> float:
-        """Return the selected restart's complete MAP log objective."""
+        """Total log objective for the restart that was picked."""
         return (
             self.count_log_likelihood
             + self.shape_log_likelihood
@@ -94,7 +97,7 @@ class MAPFitResult:
         return self.diagnostics.restarts
 
     def to_diagnostics_dict(self) -> dict[str, Any]:
-        """Return compact run diagnostics without duplicating fitted matrices."""
+        """Make a summary dict; leave the large fitted arrays out."""
         return {
             **self.diagnostics.to_dict(),
             "objective": {
@@ -108,7 +111,7 @@ class MAPFitResult:
 
 
 class MAPOptimizationError(RuntimeError):
-    """Raised when no finite, converged restart can be selected."""
+    """None of the restarts converged with finite results."""
 
     def __init__(
         self,
@@ -120,7 +123,7 @@ class MAPOptimizationError(RuntimeError):
 
 
 class _CountSource:
-    """Chunked access to dense counts or ordered sparse bin layers."""
+    """Read chunks from either a count array or a list of sparse bin layers."""
 
     def __init__(self, values: Any) -> None:
         self._dense: Optional[np.ndarray] = None
@@ -315,8 +318,7 @@ def _nnls_initialization(
             if totals.sum() > 0 and uniform_signature_total > 0:
                 uniform_value = float(totals.sum()) / uniform_signature_total
             else:
-                # The Gamma(shape=2, rate=1) prior mode is the natural fallback
-                # for an all-zero spot with no count-based initialization signal.
+                # No counts to start from. Use 1, the mode of Gamma(2, 1).
                 uniform_value = 1.0
             estimate = np.full(n_cell_types, uniform_value, dtype=np.float64)
             fallback_spots.append(canonical_spot_names[spot_index])
@@ -325,7 +327,7 @@ def _nnls_initialization(
 
 
 def _log_abundance(raw_z: torch.Tensor) -> torch.Tensor:
-    """Map unconstrained optimizer coordinates to positive abundance."""
+    """Adam works with log abundance; exp turns it back into positive values."""
     return torch.exp(raw_z) + ABUNDANCE_EPSILON
 
 
@@ -338,9 +340,8 @@ def _seeded_restart(
     initial_abundance: np.ndarray,
     seed_tuple: tuple[int, int, int, int, int],
 ) -> np.ndarray:
-    # Retain the deterministic NNLS solution as restart zero. Later restarts
-    # explore the frozen log-normal perturbation distribution in the same
-    # scale-invariant log-abundance coordinates used by Adam.
+    # First try the NNLS estimate as-is. For later restarts, multiply by
+    # log-normal noise, then go back to the log scale that Adam uses.
     if seed_tuple[-1] == 0:
         return _log_abundance_inverse(
             np.maximum(initial_abundance, INITIAL_ABUNDANCE_FLOOR),
@@ -570,7 +571,7 @@ def _streaming_backward(
     phi_ref: float,
     config: ShapeMixConfig,
 ) -> Optional[str]:
-    """Add gradients chunk by chunk so the full graph need not fit in memory."""
+    """Add gradients a chunk at a time to keep memory use down."""
     device = raw_z.device
     all_finite = torch.ones((), dtype=torch.bool, device=device)
     for spot_start in range(0, counts.shape[0], config.spot_batch_size):
@@ -588,8 +589,8 @@ def _streaming_backward(
         for peak_start in range(0, counts.shape[1], config.peak_chunk_size):
             peak_stop = min(peak_start + config.peak_chunk_size, counts.shape[1])
             peak_slice = slice(peak_start, peak_stop)
-            # Recompute z so this small graph can be released immediately after
-            # backward instead of retaining a graph for the full S x P x B fit.
+            # Recalculate z so backward() can free this chunk's graph.
+            # Keeping all the chunks' graphs would use too much memory.
             z_chunk = _log_abundance(raw_z[spot_slice])
             shape_counts = _count_chunk(
                 counts, count_cache, spot_slice, peak_slice, device
@@ -637,11 +638,11 @@ def fit_shapemix_map(
     feature_names: Optional[Sequence[str]] = None,
     cell_types: Optional[Sequence[str]] = None,
 ) -> MAPFitResult:
-    """Fit positive effective abundances with deterministic streamed Adam MAP.
+    """Fit abundances with Adam, then choose the best converged restart.
 
-    ``shape_counts`` may be a small dense ``[S,P,B]`` tensor/array or an
-    ordered sequence of two-dimensional SciPy CSR bin layers.  Sparse inputs
-    are densified only one configured spot/peak chunk at a time.
+    shape_counts can be a dense spots x peaks x bins array/tensor, or an
+    ordered list of 2-D SciPy CSR matrices, one per bin. Sparse data is only
+    made dense a chunk at a time. Seeds make the restarts repeatable.
     """
     if config is None:
         config = ShapeMixConfig()
@@ -736,10 +737,9 @@ def fit_shapemix_map(
         best_summary = initial_summary
         best_raw = raw_z.detach().clone()
         best_step = 0
-        # Center the conditional term at its restart-specific initial value.
-        # Its absolute log probability contains data-only constants that must
-        # not change the relative stopping scale between the nested arms.  Its
-        # informative change during optimization is still included in full.
+        # Subtract the intial shape term for the stopping check. Otherwise
+        # constants in it can change when shape vs count-only fitting stops.
+        # Changes in the shape term still count toward improvement.
         initial_shape_objective = initial_summary.shape_log_likelihood
         anchor_objective = (
             initial_summary.count_log_likelihood
